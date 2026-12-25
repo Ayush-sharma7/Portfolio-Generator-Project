@@ -1,1 +1,83 @@
-# Bootcamp-Project
+# AI Portfolio Generator
+
+Generate a responsive, themed, print-ready HTML portfolio using **Google Gemini AI** (`google-genai`)—either creatively from your name and target role, or factually from an uploaded resume (`.txt`, `.md`, `.pdf`, `.docx`, `.csv`).
+
+Includes three ways to run:
+- **CLI** (`main.py`)
+- **Streamlit Web App** (`app.py`) with live preview & standalone HTML download
+- **Local HTTP Upload Server** (`server.py` + `index.html`)
+
+## Setup
+
+1. **Install dependencies** (Python 3.10+ recommended):
+   ```bash
+   pip install -r requirements.txt
+   ```
+
+2. **Configure environment variables**:
+   Copy `.env.example.txt` to `.env` and add your Gemini API key:
+   ```env
+   GEMINI_API_KEY=your_api_key_here
+   GEMINI_MODEL=gemini-3.6-flash
+   ```
+   > You can also use **Demo / Offline Mode** (`--mock` or the UI checkbox) without an API key.
+
+## Usage
+
+### 1. Command Line (`main.py`)
+```bash
+# Interactive mode
+python main.py
+
+# Generate from name and role
+python main.py --name "Alex Rivera" --role "Python Developer" --theme midnight
+
+# Parse an existing resume (.txt, .md, .pdf, .docx, .csv)
+python main.py --input resume.txt --output portfolio.html --theme light
+
+# Offline demo mode (no API key needed)
+python main.py --mock --name "Alex Rivera" --role "Full Stack Developer" --theme emerald
+```
+
+Available flags: `--name`, `--role`, `--input`, `--output`, `--theme` (`midnight`, `light`, `emerald`), `--no-embed-css`, `--mock`, `--creative`.
+
+### 2. Streamlit App (`app.py`)
+```bash
+streamlit run app.py
+```
+Supports resume uploads, theme selection, demo/offline mode, live in-browser preview, HTML source view, and one-click standalone HTML download.
+
+### 3. Local HTTP Upload Server (`server.py`)
+```bash
+python server.py
+```
+Open `http://127.0.0.1:8080` in your browser.
+- Only allowlisted public files (`/`, `/index.html`, `/style.css`, `/portfolio.html`) are served—`.env` and source files are never exposed.
+- Uses `HOST` and `PORT` environment variables if set.
+
+## Themes
+
+- `midnight` — Dark slate with sky-blue accents (default)
+- `light` — Clean editorial light theme
+- `emerald` — Deep dark green with teal accents
+
+Generated HTML files embed CSS by default so they remain fully styled when opened offline or downloaded standalone, and include `@media print` styling for clean PDF export.
+
+## Running Tests
+
+The test suite runs in isolated temporary directories and **never** modifies your `.env`, `resume.txt`, or `portfolio.html`.
+
+```bash
+python -m unittest test_suite.py -v
+```
+
+## Project Structure
+
+- `portfolio_core.py` — Shared configuration, resume parsing, Gemini retry/fallback logic, schema normalization, and XSS-safe HTML rendering
+- `main.py` — CLI entrypoint
+- `app.py` — Streamlit web interface
+- `server.py` — Secure local HTTP server for `index.html`
+- `index.html` — Web upload form
+- `template.html` — Master portfolio HTML template
+- `style.css` — Multi-theme responsive and print stylesheet
+- `test_suite.py` — Non-destructive automated tests

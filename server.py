@@ -1,218 +1,259 @@
-import os
-import json
+"""Secure local HTTP upload server for the AI Portfolio Generator."""
+
+from __future__ import annotations
+
+import html
 import http.server
+import os
 import socketserver
-import io
-from email.message import Message
-from dotenv import load_dotenv
-from google import genai
-from google.genai import types
+from email import policy
+from email.parser import BytesParser
+from typing import Dict, Tuple
+from urllib.parse import urlparse
 
-# Optional robust document extraction libraries
-try:
-    from pypdf import PdfReader
-except ImportError:
-    PdfReader = None
+from portfolio_core import (
+    BASE_DIR,
+    MAX_UPLOAD_BYTES,
+    SUPPORTED_THEMES,
+    clean_text,
+    configure_console_utf8,
+    extract_text_from_bytes,
+    generate_portfolio_data,
+    get_gemini_config,
+    load_project_env,
+    write_portfolio_file,
+)
 
-try:
-    from docx import Document
-except ImportError:
-    Document = None
+# Explicit allowlist prevents exposing .env, .py files, .git, or other sensitive files
+PUBLIC_FILES: Dict[str, Tuple[str, str]] = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/portfolio.html": ("portfolio.html", "text/html; charset=utf-8"),
+}
 
-load_dotenv()
 
-PORT = 8080
+def parse_multipart_form(content_type: str, raw_body: bytes) -> Tuple[Dict[str, str], Tuple[str, bytes]]:
+    """Parse multipart/form-data safely using Python's standard email parser.
 
-def extract_text_from_bytes(file_bytes, filename):
-    """Detects file extension and extracts text structures safely"""
-    _, ext = os.path.splitext(filename.lower())
-    print(f"🔍 Analyzing document extension: '{ext}'")
-    
-    if not file_bytes:
-        return ""
+    Returns:
+        (fields_dict, (uploaded_filename, uploaded_bytes))
+    """
+    header_block = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8")
+    message = BytesParser(policy=policy.default).parsebytes(header_block + raw_body)
+    if not message.is_multipart():
+        raise ValueError("Request body is not valid multipart/form-data.")
 
-    try:
-        if ext == '.txt':
-            return file_bytes.decode('utf-8', errors='ignore').strip()
-            
-        elif ext == '.pdf':
-            if PdfReader is None:
-                print("⚠️ PyPDF library not installed. Defaulting to raw string approximation.")
-                return file_bytes.decode('utf-8', errors='ignore').strip()
-            print("⏳ Parsing PDF data streams...")
-            pdf_stream = io.BytesIO(file_bytes)
-            reader = PdfReader(pdf_stream)
-            text_runs = [page.extract_text() for page in reader.pages if page.extract_text()]
-            return "\n".join(text_runs).strip()
-            
-        elif ext in ['.docx', '.doc']:
-            if Document is None:
-                print("⚠️ Python-Docx library not installed. Defaulting to raw string approximation.")
-                return file_bytes.decode('utf-8', errors='ignore').strip()
-            print("⏳ Parsing Microsoft Word layout streams...")
-            doc_stream = io.BytesIO(file_bytes)
-            doc = Document(doc_stream)
-            text_runs = [p.text for p in doc.paragraphs if p.text]
-            return "\n".join(text_runs).strip()
-            
-        elif ext == '.csv':
-            print("⏳ Parsing CSV tabular matrix datasets...")
-            raw_csv = file_bytes.decode('utf-8', errors='ignore')
-            text_runs = [line.replace(',', ' | ') for line in raw_csv.splitlines() if line.strip()]
-            return "\n".join(text_runs).strip()
-            
-    except Exception as e:
-        print(f"⚠️ Document Reader Extraction Warning ({filename}): {e}")
-        
-    return file_bytes.decode('utf-8', errors='ignore').strip()
+    fields: Dict[str, str] = {}
+    uploaded_file: Tuple[str, bytes] = ("", b"")
 
-class PortfolioRequestHandler(http.server.SimpleHTTPRequestHandler):
-    def do_GET(self):
-        if self.path == '/' or self.path == '/index.html':
-            self.path = '/index.html'
-        return super().do_GET()
-
-    def do_POST(self):
-        if self.path in ['/generate', 'generate', 'generate/']:
-            print("\n📥 Form payload received! Dissecting request block stream...")
-            try:
-                content_type = self.headers.get('Content-Type', '')
-                content_length = int(self.headers.get('Content-Length', 0))
-                
-                if 'multipart/form-data' not in content_type:
-                    self.send_error(400, "Bad Request: Form must be multipart/form-data")
-                    return
-
-                # Read raw input stream data packets safely
-                raw_body = self.rfile.read(content_length)
-                
-                # Split fields correctly by formatting a simulated email container structure
-                msg = Message()
-                msg['Content-Type'] = content_type
-                boundary_token = msg.get_param('boundary')
-                if not boundary_token:
-                    self.send_error(400, "Bad Request: Missing form boundary definition.")
-                    return
-                    
-                boundary = b"--" + boundary_token.encode('utf-8')
-                parts = raw_body.split(boundary)
-                
-                user_name = ""
-                target_role = ""
-                file_content = ""
-                filename = ""
-
-                for part in parts:
-                    if not part.strip() or part.strip() == b'--':
-                        continue
-                    try:
-                        headers, body = part.split(b'\r\n\r\n', 1)
-                    except ValueError:
-                        continue
-                        
-                    headers_str = headers.decode('utf-8', errors='ignore')
-                    
-                    # Clean up trailing boundary line breaks safely
-                    if body.endswith(b'\r\n'):
-                        body = body[:-2]
-
-                    if 'name="username"' in headers_str:
-                        user_name = body.decode('utf-8', errors='ignore').strip()
-                    elif 'name="role"' in headers_str:
-                        target_role = body.decode('utf-8', errors='ignore').strip()
-                    elif 'name="resume_file"' in headers_str and 'filename="' in headers_str:
-                        for line in headers_str.splitlines():
-                            if 'filename=' in line:
-                                filename = line.split('filename=')[-1].strip('" ')
-                        if filename and body:
-                            file_content = extract_text_from_bytes(body, filename)
-
-                print(f"👤 Name extracted: '{user_name}'")
-                print(f"💼 Role extracted: '{target_role}'")
-                if file_content:
-                    print(f"📄 Document context parsed successfully: '{filename}'")
-
-                api_key = os.getenv("GEMINI_API_KEY")
-                model_name = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
-
-                client = genai.Client(api_key=api_key)
-
-                if file_content:
-                    print("🔒 Compliance Mode: Restricting AI output facts to match input document...")
-                    system_instruction = (
-                        f"You are a factual parsing engine. Parse the user's provided document background text into a clean portfolio structure layout. "
-                        f"Strict Rule: You must ONLY use qualifications, timelines, and tools explicitly stated in the context. "
-                        f"Do NOT invent fields. Enforce the profile user name as: {user_name} and target tagline context matching: {target_role}."
-                    )
-                    prompt_input = f"Extract parameters into clean structural schema fields based strictly on this source data:\n\n{file_content}"
-                else:
-                    print("🎨 Creative Mode: Generating tailored professional portfolio framework from scratch...")
-                    system_instruction = (
-                        f"You are an AI career writer. Creatively brainstorm a realistic entry-level tech portfolio "
-                        f"blueprint tailored for Name: {user_name} targeting the domain of {target_role}."
-                    )
-                    prompt_input = f"Build resume values matching Name: {user_name}, Target Role: {target_role}"
-
-                system_instruction += (
-                    "\nReturn ONLY valid structural JSON matching this model structure template. Do NOT wrap output inside markdown tags:\n"
-                    "{\n"
-                    '  "Name": "string",\n'
-                    '  "Headline": "string",\n'
-                    '  "Summary": "string",\n'
-                    '  "Skills": ["array of strings"],\n'
-                    '  "Projects": ["array of strings"]\n'
-                    "}"
-                )
-
-                print("🚀 Forwarding structural compilation payload to Gemini API...")
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt_input,
-                    config=types.GenerateContentConfig(
-                        system_instruction=system_instruction,
-                        response_mime_type="application/json"
-                    )
-                )
-
-                data = json.loads(response.text.strip())
-
-                if os.path.exists("template.html"):
-                    with open("template.html", "r", encoding="utf-8") as f:
-                        html_template = f.read()
-
-                    html_template = html_template.replace("{{name}}", data.get("Name", user_name))
-                    html_template = html_template.replace("{{headline}}", data.get("Headline", target_role))
-
-                    sections_html = f'<div class="section-card"><h2>Professional Summary</h2><p>{data.get("Summary", "")}</p></div>'
-                    sections_html += '<div class="section-card"><h2>Technical Skills</h2><ul>'
-                    for skill in data.get("Skills", []):
-                        sections_html += f'<li>{skill}</li>'
-                    sections_html += '</ul></div><div class="section-card"><h2>Projects</h2><ul>'
-                    for proj in data.get("Projects", []):
-                        sections_html += f'<li>{proj}</li>'
-                    sections_html += '</ul></div>'
-
-                    final_html = html_template.replace("{{sections}}", sections_html)
-
-                    with open("portfolio.html", "w", encoding="utf-8") as f:
-                        f.write(final_html)
-
-                    print("✨ 'portfolio.html' built successfully! Redirecting browser tab view...")
-                    self.send_response(303)
-                    self.send_header('Location', '/portfolio.html')
-                    self.end_headers()
-                else:
-                    self.send_error(500, "Missing dependency source: 'template.html'")
-                    
-            except Exception as e:
-                print(f"❌ Server Runtime Crash Encountered: {e}")
-                self.send_error(500, f"Script break details: {e}")
+    for part in message.iter_parts():
+        field_name = part.get_param("name", header="content-disposition")
+        if not field_name:
+            continue
+        raw_filename = part.get_filename()
+        payload = part.get_payload(decode=True) or b""
+        if raw_filename is not None:
+            safe_filename = os.path.basename(raw_filename.strip())
+            if safe_filename and field_name == "resume_file":
+                uploaded_file = (safe_filename, payload)
         else:
-            return super().do_POST()
-with socketserver.TCPServer(("", PORT), PortfolioRequestHandler) as httpd:
-    print(f"🚀 Multi-Format File-Parsing Server Active! Open your browser at: http://localhost:{PORT}")
-    try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
-        print("\nStopping web server connection safely...")
+            charset = part.get_content_charset() or "utf-8"
+            fields[field_name] = payload.decode(charset, errors="replace").strip()
 
+    return fields, uploaded_file
+
+
+class ReusableThreadingTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+class PortfolioRequestHandler(http.server.BaseHTTPRequestHandler):
+    def _send_security_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Referrer-Policy", "no-referrer")
+
+    def _send_html_response(self, status_code: int, body_html: str) -> None:
+        encoded = body_html.encode("utf-8")
+        self.send_response(status_code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(encoded)))
+        self._send_security_headers()
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def _send_error_page(self, status_code: int, title: str, message: str) -> None:
+        safe_title = html.escape(title)
+        safe_message = html.escape(message)
+        page = (
+            "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'>"
+            f"<title>{safe_title}</title>"
+            "<style>"
+            "body{font-family:system-ui,sans-serif;background:#0b1120;color:#f1f5f9;"
+            "display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;padding:24px;}"
+            ".box{max-width:520px;background:#131c31;border:1px solid #25334d;border-radius:14px;padding:28px;}"
+            "h1{margin:0 0 12px;color:#38bdf8;font-size:1.4rem;}"
+            "p{color:#cbd5e1;line-height:1.6;margin:0 0 20px;}"
+            "a{color:#38bdf8;text-decoration:none;font-weight:600;}"
+            "</style></head><body><div class='box'>"
+            f"<h1>{safe_title}</h1><p>{safe_message}</p>"
+            "<a href='/'>&larr; Back to Portfolio Creator</a>"
+            "</div></body></html>"
+        )
+        self._send_html_response(status_code, page)
+
+    def do_GET(self) -> None:
+        route = urlparse(self.path).path
+        entry = PUBLIC_FILES.get(route)
+        if not entry:
+            self._send_error_page(404, "404 Not Found", "The requested resource is not available.")
+            return
+
+        filename, mime_type = entry
+        file_path = os.path.join(BASE_DIR, filename)
+        if not os.path.isfile(file_path):
+            self._send_error_page(
+                404,
+                "File Not Ready",
+                f"'{filename}' has not been generated yet. Submit the form to create your portfolio.",
+            )
+            return
+
+        with open(file_path, "rb") as f:
+            content = f.read()
+
+        self.send_response(200)
+        self.send_header("Content-Type", mime_type)
+        self.send_header("Content-Length", str(len(content)))
+        if route == "/portfolio.html":
+            self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
+        self.end_headers()
+        self.wfile.write(content)
+
+    def do_POST(self) -> None:
+        route = urlparse(self.path).path.rstrip("/")
+        if route != "/generate":
+            self._send_error_page(404, "404 Not Found", "Unsupported endpoint.")
+            return
+
+        content_type = self.headers.get("Content-Type", "")
+        if "multipart/form-data" not in content_type.lower():
+            self._send_error_page(400, "Bad Request", "Form submission must use multipart/form-data.")
+            return
+
+        raw_length = self.headers.get("Content-Length", "0")
+        try:
+            content_length = int(raw_length)
+        except ValueError:
+            self._send_error_page(400, "Bad Request", "Invalid Content-Length header.")
+            return
+
+        if content_length <= 0:
+            self._send_error_page(400, "Bad Request", "Request body is empty.")
+            return
+
+        if content_length > MAX_UPLOAD_BYTES + (256 * 1024):
+            self._send_error_page(413, "Payload Too Large", "Uploaded file exceeds the 5 MB limit.")
+            return
+
+        try:
+            raw_body = self.rfile.read(content_length)
+            fields, (filename, file_bytes) = parse_multipart_form(content_type, raw_body)
+
+            user_name = fields.get("username", "").strip()
+            target_role = fields.get("role", "").strip()
+            theme = fields.get("theme", "midnight").strip()
+            if theme not in SUPPORTED_THEMES:
+                theme = "midnight"
+            demo_mode = fields.get("demo_mode", "").lower() in {"1", "true", "on", "yes"}
+
+            source_text = ""
+            if filename and file_bytes:
+                if len(file_bytes) > MAX_UPLOAD_BYTES:
+                    self._send_error_page(413, "File Too Large", "Resume file must be 5 MB or smaller.")
+                    return
+                source_text = clean_text(extract_text_from_bytes(file_bytes, filename))
+                if len(source_text) < 40:
+                    self._send_error_page(
+                        400,
+                        "Resume Too Short",
+                        "Could not extract enough text from the uploaded file (minimum 40 characters).",
+                    )
+                    return
+
+            if not user_name and not source_text:
+                self._send_error_page(
+                    400,
+                    "Missing Input",
+                    "Please provide your full name or upload a resume file.",
+                )
+                return
+
+            load_project_env()
+            if not demo_mode:
+                api_key, _ = get_gemini_config()
+                if not api_key:
+                    self._send_error_page(
+                        500,
+                        "API Key Missing",
+                        "GEMINI_API_KEY is not configured in .env. Add it or enable Demo / Offline Mode.",
+                    )
+                    return
+
+            print(
+                f"Generating portfolio: name='{user_name}', role='{target_role}', "
+                f"theme='{theme}', file='{filename or 'none'}', demo={demo_mode}",
+                flush=True,
+            )
+            portfolio_data, meta = generate_portfolio_data(
+                user_name=user_name,
+                target_role=target_role,
+                source_text=source_text,
+                mock=demo_mode,
+                allow_fallback=not bool(source_text),
+                on_status=lambda msg: print(f"  {msg}", flush=True),
+            )
+
+            output_path = os.path.join(BASE_DIR, "portfolio.html")
+            write_portfolio_file(portfolio_data, output_path, theme=theme, embed_css=True)
+            print(
+                f"Built portfolio.html (mode={meta['mode']}, fallback={meta['is_fallback']}, "
+                f"model={meta['model']})",
+                flush=True,
+            )
+
+            self.send_response(303)
+            self.send_header("Location", "/portfolio.html")
+            self._send_security_headers()
+            self.end_headers()
+        except ValueError as exc:
+            self._send_error_page(400, "Invalid Input", str(exc))
+        except Exception as exc:
+            print(f"Server Error: {exc}", flush=True)
+            self._send_error_page(500, "Generation Failed", str(exc))
+
+    def log_message(self, format: str, *args) -> None:  # noqa: A002
+        print(f"[{self.log_date_time_string()}] {format % args}", flush=True)
+
+
+def run_server(host: str = "127.0.0.1", port: int = 8080) -> None:
+    with ReusableThreadingTCPServer((host, port), PortfolioRequestHandler) as httpd:
+        print(f"Portfolio Generator Server running at http://{host}:{port}", flush=True)
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            print("\nShutting down server gracefully...", flush=True)
+
+
+if __name__ == "__main__":
+    configure_console_utf8()
+    load_project_env()
+    server_host = os.getenv("HOST", "127.0.0.1")
+    try:
+        server_port = int(os.getenv("PORT", "8080"))
+    except ValueError:
+        server_port = 8080
+    run_server(host=server_host, port=server_port)

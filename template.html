@@ -1,18 +1,29 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="{{theme}}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{name}} - Portfolio</title>
+    <title>{{name}} — Portfolio</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
     <header class="portfolio-header">
-        <h1>{{name}}</h1>
-        <p class="headline">{{headline}}</p>
+        <div class="header-inner">
+            <div class="avatar-badge" aria-hidden="true">{{initials}}</div>
+            <h1>{{name}}</h1>
+            <p class="headline">{{headline}}</p>
+            <div class="header-actions no-print">
+                <button type="button" class="action-btn" onclick="window.print()">Print / Save PDF</button>
+            </div>
+        </div>
     </header>
+
     <main class="portfolio-container">
         {{sections}}
     </main>
+
+    <footer class="portfolio-footer">
+        <p>&copy; {{year}} {{name}} &middot; Built with AI Portfolio Generator</p>
+    </footer>
 </body>
 </html>

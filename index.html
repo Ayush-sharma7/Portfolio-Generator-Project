@@ -5,86 +5,243 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>AI Portfolio Generator</title>
     <style>
+        *,
+        *::before,
+        *::after {
+            box-sizing: border-box;
+        }
+
         body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            background: #121214;
-            color: #e1e1e6;
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+            background: radial-gradient(circle at top center, #1e293b 0%, #0b1120 70%);
+            color: #f1f5f9;
             display: flex;
             justify-content: center;
             align-items: center;
             min-height: 100vh;
             margin: 0;
-            padding: 20px;
-            box-sizing: border-box;
+            padding: 24px 16px;
         }
+
         .form-container {
-            background: #202024;
-            padding: 40px;
-            border-radius: 8px;
-            box-shadow: 0 4px 10px rgba(0,0,0,0.3);
-            text-align: center;
+            background: #131c31;
+            border: 1px solid #25334d;
+            padding: 36px 32px;
+            border-radius: 16px;
+            box-shadow: 0 20px 45px rgba(0, 0, 0, 0.35);
             width: 100%;
-            max-width: 450px;
+            max-width: 480px;
         }
-        h1 { color: #00adb5; margin-bottom: 10px; }
-        .subtitle { color: #8e8e93; margin-bottom: 24px; font-size: 14px; }
-        label { display: block; text-align: left; margin-bottom: 5px; font-weight: 600; font-size: 14px; color: #00adb5;}
-        input[type="text"], input[type="file"] {
-            width: 100%;
-            padding: 12px;
-            margin-bottom: 20px;
-            border: 1px solid #323238;
-            border-radius: 4px;
-            background: #121214;
-            color: #fff;
-            box-sizing: border-box;
-        }
-        input[type="file"] {
-            padding: 8px;
-            cursor: pointer;
-        }
-        .divider-text {
-            margin: 10px 0;
-            color: #636366;
+
+        .badge {
+            display: inline-block;
+            background: rgba(56, 189, 248, 0.14);
+            color: #7dd3fc;
+            border: 1px solid rgba(56, 189, 248, 0.35);
+            padding: 4px 12px;
+            border-radius: 999px;
             font-size: 12px;
+            font-weight: 600;
+            letter-spacing: 0.04em;
             text-transform: uppercase;
-            letter-spacing: 1px;
+            margin-bottom: 12px;
         }
-        button {
-            background: #00adb5;
-            color: #fff;
-            border: none;
-            padding: 14px 20px;
+
+        h1 {
+            color: #f8fafc;
+            margin: 0 0 8px;
+            font-size: 1.75rem;
+            letter-spacing: -0.02em;
+        }
+
+        .subtitle {
+            color: #94a3b8;
+            margin-bottom: 26px;
+            font-size: 0.94rem;
+            line-height: 1.5;
+        }
+
+        label {
+            display: block;
+            text-align: left;
+            margin-bottom: 6px;
+            font-weight: 600;
+            font-size: 0.88rem;
+            color: #cbd5e1;
+        }
+
+        input[type="text"],
+        input[type="file"],
+        select {
             width: 100%;
-            border-radius: 4px;
-            cursor: pointer;
-            font-size: 16px;
-            font-weight: bold;
-            margin-top: 10px;
+            padding: 11px 12px;
+            margin-bottom: 18px;
+            border: 1px solid #334155;
+            border-radius: 8px;
+            background: #0b1120;
+            color: #f8fafc;
+            font-size: 0.95rem;
+            font-family: inherit;
+            transition: border-color 0.15s ease, box-shadow 0.15s ease;
         }
-        button:hover { background: #008c9e; }
+
+        input[type="text"]:focus,
+        input[type="file"]:focus,
+        select:focus {
+            outline: none;
+            border-color: #38bdf8;
+            box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.2);
+        }
+
+        input[type="file"] {
+            padding: 9px;
+            cursor: pointer;
+        }
+
+        .hint {
+            margin: -12px 0 18px;
+            font-size: 0.8rem;
+            color: #94a3b8;
+        }
+
+        .divider {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin: 6px 0 16px;
+            color: #64748b;
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+        }
+
+        .divider::before,
+        .divider::after {
+            content: "";
+            flex: 1;
+            height: 1px;
+            background: #25334d;
+        }
+
+        .checkbox-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 20px;
+            padding: 10px 12px;
+            border-radius: 8px;
+            background: rgba(11, 17, 32, 0.65);
+            border: 1px solid #25334d;
+            cursor: pointer;
+        }
+
+        .checkbox-row input[type="checkbox"] {
+            width: 16px;
+            height: 16px;
+            margin: 0;
+            accent-color: #38bdf8;
+            cursor: pointer;
+        }
+
+        .checkbox-row span {
+            font-size: 0.88rem;
+            color: #cbd5e1;
+            font-weight: 500;
+        }
+
+        button {
+            background: linear-gradient(135deg, #0ea5e9 0%, #38bdf8 100%);
+            color: #0b1120;
+            border: none;
+            padding: 13px 20px;
+            width: 100%;
+            border-radius: 10px;
+            cursor: pointer;
+            font-size: 1rem;
+            font-weight: 700;
+            transition: transform 0.15s ease, opacity 0.15s ease;
+        }
+
+        button:hover:not(:disabled) {
+            transform: translateY(-1px);
+        }
+
+        button:disabled {
+            opacity: 0.65;
+            cursor: wait;
+        }
+
+        .error-msg {
+            display: none;
+            margin-top: 14px;
+            padding: 10px 12px;
+            border-radius: 8px;
+            background: rgba(239, 68, 68, 0.14);
+            border: 1px solid rgba(239, 68, 68, 0.4);
+            color: #fca5a5;
+            font-size: 0.86rem;
+        }
     </style>
 </head>
 <body>
-    <div class="form-container">
+    <main class="form-container">
+        <span class="badge">AI Powered</span>
         <h1>Portfolio Creator</h1>
-        <div class="subtitle">Generate a custom tech portfolio dynamically using AI</div>
-        
-        <!-- Form points directly to your Python backend address with file support -->
-        <form action="http://localhost:8080/generate" method="POST" enctype="multipart/form-data">
-            <label for="username">👤 Full Name</label>
-            <input type="text" id="username" name="username" placeholder="e.g., Ata Raain" required>
-            
-            <label for="role">💼 Target Job Role</label>
+        <p class="subtitle">
+            Generate a responsive, print-ready developer portfolio from scratch or by uploading your existing resume.
+        </p>
+
+        <form id="portfolio-form" action="/generate" method="POST" enctype="multipart/form-data">
+            <label for="username">Full Name</label>
+            <input type="text" id="username" name="username" placeholder="e.g., Alex Rivera" required>
+
+            <label for="role">Target Job Role</label>
             <input type="text" id="role" name="role" placeholder="e.g., Python Developer" required>
-            
-            <div class="divider-text">Optional Enhancements</div>
-            
-            <label for="resume_file">📄 Upload Existing Resume (.txt, .pdf, .docx, .csv)</label>
-            <input type="file" id="resume_file" name="resume_file" accept=".txt,.pdf,.docx,.doc,.csv">
-            
-            <button type="submit">Create Portfolio Layout ✨</button>
+
+            <label for="theme">Portfolio Theme</label>
+            <select id="theme" name="theme">
+                <option value="midnight" selected>Midnight Dark (Slate &amp; Sky)</option>
+                <option value="light">Clean Light (Editorial)</option>
+                <option value="emerald">Emerald Studio (Dark &amp; Teal)</option>
+            </select>
+
+            <div class="divider">Optional Enhancements</div>
+
+            <label for="resume_file">Upload Existing Resume</label>
+            <input type="file" id="resume_file" name="resume_file" accept=".txt,.md,.pdf,.docx,.csv">
+            <p class="hint">Supported: .txt, .md, .pdf, .docx, .csv (max 5 MB).</p>
+
+            <label class="checkbox-row" for="demo_mode">
+                <input type="checkbox" id="demo_mode" name="demo_mode" value="true">
+                <span>Use Demo / Offline Mode (no API key required)</span>
+            </label>
+
+            <button type="submit" id="submit-btn">Create Portfolio Layout</button>
+            <p class="error-msg" id="error-msg" role="alert"></p>
         </form>
-    </div>
+    </main>
+
+    <script>
+        (function () {
+            const form = document.getElementById("portfolio-form");
+            const fileInput = document.getElementById("resume_file");
+            const submitBtn = document.getElementById("submit-btn");
+            const errorMsg = document.getElementById("error-msg");
+            const maxBytes = 5 * 1024 * 1024;
+
+            form.addEventListener("submit", function (event) {
+                errorMsg.style.display = "none";
+                const file = fileInput.files && fileInput.files[0];
+                if (file && file.size > maxBytes) {
+                    event.preventDefault();
+                    errorMsg.textContent = "Selected file exceeds the 5 MB limit.";
+                    errorMsg.style.display = "block";
+                    return;
+                }
+                submitBtn.disabled = true;
+                submitBtn.textContent = "Generating Portfolio...";
+            });
+        })();
+    </script>
 </body>
 </html>

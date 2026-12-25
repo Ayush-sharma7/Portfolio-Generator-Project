@@ -1,5 +1,20 @@
+# Environment & secrets
 .env
+.env.*
+!.env.example.txt
+
+# Python cache & virtual environments
 __pycache__/
-*.pyc
+*.py[cod]
+.venv/
+venv/
+
+# Generated output artifacts
 portfolio.html
 portfolio_minimal.html
+test_output*.html
+
+# OS / logs
+*.log
+.DS_Store
+Thumbs.db
