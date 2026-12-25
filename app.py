@@ -11,7 +11,10 @@ import streamlit.components.v1 as components
 from portfolio_core import (
     ALLOWED_UPLOAD_EXTENSIONS,
     BASE_DIR,
+    CONTENT_STATUS_DRAFT,
+    CONTENT_STATUS_SAMPLE,
     MAX_UPLOAD_BYTES,
+    PortfolioAIError,
     SUPPORTED_THEMES,
     clean_text,
     configure_console_utf8,
@@ -19,8 +22,8 @@ from portfolio_core import (
     generate_portfolio_data,
     get_gemini_config,
     load_project_env,
+    redact_secrets,
     render_portfolio_html,
-    write_portfolio_file,
 )
 
 configure_console_utf8()
@@ -34,13 +37,14 @@ st.set_page_config(
 
 st.title("AI Portfolio Generator")
 st.caption(
-    "Create a polished, responsive, print-ready HTML portfolio from scratch or by parsing your resume."
+    "Create a factually grounded HTML portfolio from your resume, or an editable draft template without inventing credentials."
 )
 
-api_key, configured_model = get_gemini_config()
+api_key, _ = get_gemini_config()
 if not api_key:
     st.info(
-        "No `GEMINI_API_KEY` detected in `.env`. You can still try the app using **Demo / Offline Mode** below."
+        "No valid `GEMINI_API_KEY` detected in `.env` (blank or placeholder value). "
+        "You can still try the app using **Demo / Sample Mode** below."
     )
 
 with st.form("portfolio_form"):
@@ -58,14 +62,14 @@ with st.form("portfolio_form"):
     )
 
     uploaded_file = st.file_uploader(
-        "Upload Existing Resume (optional)",
+        "Upload Existing Resume (optional — recommended for factual accuracy)",
         type=[ext.lstrip(".") for ext in sorted(ALLOWED_UPLOAD_EXTENSIONS) if ext != ".doc"],
         help="Supported formats: .txt, .md, .pdf, .docx, .csv (max 5 MB). "
-        "When provided, the portfolio sticks strictly to facts in your resume.",
+        "When provided, output sticks strictly to facts in your resume.",
     )
 
     use_demo_mode = st.checkbox(
-        "Use Demo / Offline Mode (no API key required)",
+        "Use Demo / Sample Mode (creates clearly labeled placeholder data, no API key required)",
         value=not bool(api_key),
     )
 
@@ -77,7 +81,7 @@ if submitted:
     source_text = ""
     validation_error = None
 
-    if uploaded_file is not None:
+    if uploaded_file is not None and not use_demo_mode:
         raw_bytes = uploaded_file.getvalue()
         if len(raw_bytes) > MAX_UPLOAD_BYTES:
             validation_error = "Uploaded file exceeds the 5 MB size limit."
@@ -94,7 +98,7 @@ if submitted:
 
     if not validation_error and not use_demo_mode and not api_key:
         validation_error = (
-            "Missing `GEMINI_API_KEY`. Add it to your `.env` file or enable Demo / Offline Mode."
+            "Missing valid `GEMINI_API_KEY`. Add it to your `.env` file or enable Demo / Sample Mode."
         )
 
     if validation_error:
@@ -102,44 +106,79 @@ if submitted:
     else:
         with st.spinner("Building your portfolio..."):
             try:
+                # Never silently replace a failed AI request with fictional or sample data
                 data, meta = generate_portfolio_data(
                     user_name=clean_name,
                     target_role=clean_role,
                     source_text=source_text,
                     mock=use_demo_mode,
-                    allow_fallback=not bool(source_text),
+                    allow_fallback=False,
                 )
                 html_output = render_portfolio_html(data, theme=theme_key, embed_css=True)
-                output_path = write_portfolio_file(
-                    data,
-                    os.path.join(BASE_DIR, "portfolio.html"),
-                    theme=theme_key,
-                    embed_css=True,
-                )
+                output_path = os.path.join(BASE_DIR, "portfolio.html")
+                with open(output_path, "w", encoding="utf-8") as f:
+                    f.write(html_output)
                 safe_file_slug = re.sub(r"[^a-z0-9]+", "-", data["Name"].lower()).strip("-") or "portfolio"
                 st.session_state["last_portfolio"] = {
                     "html": html_output,
+                    "data": data,
                     "name": data["Name"],
                     "filename": f"{safe_file_slug}-portfolio.html",
                     "output_path": output_path,
                     "meta": meta,
                 }
+                st.session_state["confirm_draft_download"] = False
+            except PortfolioAIError as exc:
+                st.error(f"AI Error ({exc.category}): {exc.user_message}")
+                st.caption("Tip: You can retry, or explicitly check Demo / Sample Mode to preview a placeholder template.")
             except Exception as exc:
-                st.error(f"Could not generate portfolio: {exc}")
+                st.error(f"Could not generate portfolio: {redact_secrets(str(exc), api_key=api_key)}")
 
 if "last_portfolio" in st.session_state:
     result = st.session_state["last_portfolio"]
     meta = result["meta"]
+    data = result.get("data", {})
+    status = meta.get("content_status") or data.get("Content Status", "")
 
-    if meta["mode"] == "mock":
-        st.info("Generated using **Demo / Offline Mode** (sample portfolio layout).")
-    elif meta["is_fallback"]:
+    if status == CONTENT_STATUS_SAMPLE:
         st.warning(
-            f"Gemini servers were unavailable ({meta['error']}). "
-            "Generated a tailored layout via the smart offline fallback engine."
+            "**Sample / Demo Mode:** This portfolio contains clearly labeled placeholder content, "
+            "not verified credentials. Replace all sample entries before sharing or publishing."
+        )
+    elif status == CONTENT_STATUS_DRAFT:
+        st.warning(
+            "**AI-Generated Draft:** No resume was provided, so personal sections use placeholders "
+            "or draft ideas. Review and verify everything before publishing."
         )
     else:
-        st.success(f"Portfolio generated for **{result['name']}** via `{meta['model']}`.")
+        st.success(f"Resume-grounded portfolio generated for **{result['name']}** via `{meta['model']}`.")
+
+    warnings = meta.get("warnings", [])
+    if warnings:
+        with st.expander(f"Review Warnings & Factuality Checks ({len(warnings)})", expanded=True):
+            for w in warnings:
+                st.markdown(f"- {w}")
+
+    missing_items = data.get("Missing Information", [])
+    if missing_items:
+        with st.expander(f"Missing Information ({len(missing_items)})"):
+            for item in missing_items:
+                st.markdown(f"- {item}")
+
+    suggestions = data.get("Suggestions", [])
+    if suggestions:
+        with st.expander(f"Optional Suggestions — Not Verified Facts ({len(suggestions)})"):
+            for item in suggestions:
+                st.markdown(f"- {item}")
+
+    require_confirmation = status in {CONTENT_STATUS_SAMPLE, CONTENT_STATUS_DRAFT}
+    download_allowed = True
+    if require_confirmation:
+        confirmed = st.checkbox(
+            "I understand this HTML contains sample/draft placeholders that must be verified and edited before publishing.",
+            key="confirm_draft_download",
+        )
+        download_allowed = confirmed
 
     dl_col, path_col = st.columns([1, 2])
     with dl_col:
@@ -149,6 +188,7 @@ if "last_portfolio" in st.session_state:
             file_name=result["filename"],
             mime="text/html",
             use_container_width=True,
+            disabled=not download_allowed,
         )
     with path_col:
         st.caption(f"Also saved locally to `{result['output_path']}`")

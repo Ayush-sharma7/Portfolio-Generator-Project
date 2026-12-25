@@ -7,6 +7,9 @@ import os
 import sys
 
 from portfolio_core import (
+    CONTENT_STATUS_DRAFT,
+    CONTENT_STATUS_SAMPLE,
+    PortfolioAIError,
     SUPPORTED_THEMES,
     clean_text,
     configure_console_utf8,
@@ -15,6 +18,7 @@ from portfolio_core import (
     generate_smart_fallback,
     get_gemini_config,
     load_project_env,
+    redact_secrets,
     write_portfolio_file,
 )
 
@@ -40,11 +44,42 @@ def _prompt_interactive() -> tuple[str, str]:
     return user_name, target_role or "Software Engineer"
 
 
+def _print_review_notes(data: dict, meta: dict) -> None:
+    status = meta.get("content_status") or data.get("Content Status", "")
+    if status == CONTENT_STATUS_SAMPLE:
+        print(
+            "WARNING: Output uses SAMPLE / DEMO placeholder data, NOT verified credentials. "
+            "Replace all placeholders before sharing or publishing.",
+            flush=True,
+        )
+    elif status == CONTENT_STATUS_DRAFT:
+        print(
+            "NOTICE: Creative mode produced an editable DRAFT template. "
+            "Review and confirm all entries before treating them as verified facts.",
+            flush=True,
+        )
+
+    for warning in meta.get("warnings", []):
+        print(f"  [!] {warning}", flush=True)
+
+    missing = data.get("Missing Information", [])
+    if missing:
+        print("\nMissing Information to fill in:", flush=True)
+        for item in missing:
+            print(f"  - {item}", flush=True)
+
+    suggestions = data.get("Suggestions", [])
+    if suggestions:
+        print("\nOptional Suggestions (not added as verified facts):", flush=True)
+        for item in suggestions:
+            print(f"  - {item}", flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="AI Portfolio Generator - Build a responsive HTML portfolio using Gemini AI."
     )
-    parser.add_argument("--name", help="Your full name (generates portfolio automatically)")
+    parser.add_argument("--name", help="Your full name (generates portfolio draft automatically)")
     parser.add_argument(
         "--role",
         default="",
@@ -69,22 +104,24 @@ def main() -> None:
     parser.add_argument(
         "--mock",
         action="store_true",
-        help="Generate an offline sample portfolio without calling the Gemini API",
+        help="Generate a clearly labeled offline sample/placeholder portfolio (no API call)",
     )
     parser.add_argument(
         "--creative",
         action="store_true",
-        help="Use creative generation mode from name and target role (default when no --input is given)",
+        help="Generate an editable draft template from name and role (no fabricated credentials)",
     )
     args = parser.parse_args()
     embed_css = not args.no_embed_css
 
     if args.mock:
-        print("Mock mode activated. Generating offline sample portfolio...", flush=True)
-        mock_data = generate_smart_fallback(
-            args.name or "Mock User",
-            args.role or "Software Engineer",
+        print("Mock mode activated. Generating clearly labeled sample/placeholder portfolio...", flush=True)
+        mock_data, meta = generate_portfolio_data(
+            user_name=args.name or "Sample User",
+            target_role=args.role or "Software Engineer",
+            mock=True,
         )
+        _print_review_notes(mock_data, meta)
         render_portfolio(mock_data, args.output, theme=args.theme, embed_css=embed_css)
         return
 
@@ -131,39 +168,38 @@ def main() -> None:
     api_key, _ = get_gemini_config()
     if not api_key:
         print(
-            "Environment Error: GEMINI_API_KEY is missing or empty. "
-            "Set it in your .env file, or pass --mock for offline generation.",
+            "Environment Error: GEMINI_API_KEY is missing, empty, or set to a placeholder value. "
+            "Set a valid key in your .env file, or pass --mock for sample/placeholder output.",
             flush=True,
         )
         sys.exit(1)
 
     if source_text:
-        print(f"Parsing resume file '{args.input}' with Gemini AI...", flush=True)
+        print(f"Parsing resume file '{args.input}' with Gemini AI (factual mode)...", flush=True)
     else:
-        print(f"Creating professional portfolio for '{user_name}' ({target_role})...", flush=True)
+        print(f"Drafting editable portfolio template for '{user_name}' ({target_role})...", flush=True)
 
     try:
+        # Never silently replace a failed AI call with fictional or sample data
         portfolio_data, meta = generate_portfolio_data(
             user_name=user_name,
             target_role=target_role,
             source_text=source_text,
             mock=False,
-            allow_fallback=not bool(source_text),
+            allow_fallback=False,
             on_status=lambda msg: print(f"  {msg}", flush=True),
         )
+    except PortfolioAIError as exc:
+        print(f"AI Error [{exc.category}]: {exc.user_message}", flush=True)
+        print("Tip: Resolve the error and retry, or pass --mock to generate a labeled sample template.", flush=True)
+        sys.exit(1)
     except Exception as exc:
-        print(f"Network/API Error: Portfolio generation failed. Details: {exc}", flush=True)
+        safe_msg = redact_secrets(str(exc), api_key=api_key)
+        print(f"Unexpected Error: Portfolio generation failed. Details: {safe_msg}", flush=True)
         sys.exit(1)
 
-    if meta["is_fallback"]:
-        print(
-            f"Warning: Gemini API unavailable ({meta['error']}). "
-            "Generated a tailored layout using the offline smart fallback engine.",
-            flush=True,
-        )
-    else:
-        print(f"Generated portfolio data via model '{meta['model']}'.", flush=True)
-
+    print(f"Generated portfolio data via model '{meta['model']}'.", flush=True)
+    _print_review_notes(portfolio_data, meta)
     render_portfolio(portfolio_data, args.output, theme=args.theme, embed_css=embed_css)
 
 

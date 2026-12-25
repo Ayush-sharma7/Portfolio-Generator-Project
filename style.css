@@ -239,6 +239,39 @@ a.contact-pill:hover {
     color: var(--text);
 }
 
+.draft-banner {
+    border-radius: 12px;
+    padding: 0.95rem 1.2rem;
+    margin-bottom: 1.4rem;
+    font-size: 0.92rem;
+    line-height: 1.5;
+    border: 1px solid;
+}
+
+.draft-banner--sample {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: #f59e0b;
+    color: #fde68a;
+}
+
+html[data-theme="light"] .draft-banner--sample {
+    background: #fef3c7;
+    border-color: #d97706;
+    color: #78350f;
+}
+
+.draft-banner--draft {
+    background: rgba(56, 189, 248, 0.12);
+    border-color: var(--accent);
+    color: var(--accent-text);
+}
+
+html[data-theme="light"] .draft-banner--draft {
+    background: #e0f2fe;
+    border-color: #0284c7;
+    color: #0c4a6e;
+}
+
 .portfolio-footer {
     text-align: center;
     padding: 1.5rem 1rem 2rem;
@@ -307,5 +340,17 @@ a.contact-pill:hover {
 
     .portfolio-footer {
         display: none;
+    }
+
+    .draft-banner--sample {
+        background: #fef3c7;
+        border-color: #b45309;
+        color: #78350f;
+    }
+
+    .draft-banner--draft {
+        background: #f1f5f9;
+        border-color: #475569;
+        color: #0f172a;
     }
 }

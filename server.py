@@ -12,8 +12,18 @@ from typing import Dict, Tuple
 from urllib.parse import urlparse
 
 from portfolio_core import (
+    APITimeoutError,
+    AuthenticationError,
     BASE_DIR,
+    CONTENT_STATUS_DRAFT,
+    CONTENT_STATUS_SAMPLE,
+    ConfigurationError,
+    InvalidModelResponseError,
     MAX_UPLOAD_BYTES,
+    NetworkError,
+    PortfolioAIError,
+    QuotaExhaustedError,
+    RateLimitError,
     SUPPORTED_THEMES,
     clean_text,
     configure_console_utf8,
@@ -21,6 +31,7 @@ from portfolio_core import (
     generate_portfolio_data,
     get_gemini_config,
     load_project_env,
+    redact_secrets,
     write_portfolio_file,
 )
 
@@ -31,6 +42,18 @@ PUBLIC_FILES: Dict[str, Tuple[str, str]] = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/portfolio.html": ("portfolio.html", "text/html; charset=utf-8"),
 }
+
+
+def _http_status_for_ai_error(exc: PortfolioAIError) -> int:
+    if isinstance(exc, (ConfigurationError, AuthenticationError)):
+        return 401
+    if isinstance(exc, (RateLimitError, QuotaExhaustedError)):
+        return 429
+    if isinstance(exc, APITimeoutError):
+        return 504
+    if isinstance(exc, (InvalidModelResponseError, NetworkError)):
+        return 502
+    return 502
 
 
 def parse_multipart_form(content_type: str, raw_body: bytes) -> Tuple[Dict[str, str], Tuple[str, bytes]]:
@@ -86,7 +109,7 @@ class PortfolioRequestHandler(http.server.BaseHTTPRequestHandler):
 
     def _send_error_page(self, status_code: int, title: str, message: str) -> None:
         safe_title = html.escape(title)
-        safe_message = html.escape(message)
+        safe_message = html.escape(redact_secrets(message))
         page = (
             "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'>"
             f"<title>{safe_title}</title>"
@@ -159,6 +182,7 @@ class PortfolioRequestHandler(http.server.BaseHTTPRequestHandler):
             self._send_error_page(413, "Payload Too Large", "Uploaded file exceeds the 5 MB limit.")
             return
 
+        api_key = None
         try:
             raw_body = self.rfile.read(content_length)
             fields, (filename, file_bytes) = parse_multipart_form(content_type, raw_body)
@@ -171,7 +195,7 @@ class PortfolioRequestHandler(http.server.BaseHTTPRequestHandler):
             demo_mode = fields.get("demo_mode", "").lower() in {"1", "true", "on", "yes"}
 
             source_text = ""
-            if filename and file_bytes:
+            if filename and file_bytes and not demo_mode:
                 if len(file_bytes) > MAX_UPLOAD_BYTES:
                     self._send_error_page(413, "File Too Large", "Resume file must be 5 MB or smaller.")
                     return
@@ -197,31 +221,40 @@ class PortfolioRequestHandler(http.server.BaseHTTPRequestHandler):
                 api_key, _ = get_gemini_config()
                 if not api_key:
                     self._send_error_page(
-                        500,
-                        "API Key Missing",
-                        "GEMINI_API_KEY is not configured in .env. Add it or enable Demo / Offline Mode.",
+                        401,
+                        "API Key Missing or Placeholder",
+                        "GEMINI_API_KEY is missing or still set to a placeholder value in .env. "
+                        "Configure a valid key or explicitly enable Demo / Sample Mode.",
                     )
                     return
 
             print(
-                f"Generating portfolio: name='{user_name}', role='{target_role}', "
-                f"theme='{theme}', file='{filename or 'none'}', demo={demo_mode}",
+                f"Generating portfolio: name={user_name!r}, role={target_role!r}, "
+                f"theme={theme!r}, file={filename or 'none'!r}, demo={demo_mode}",
                 flush=True,
             )
+            # Never silently replace a failed AI call with fictional or sample data
             portfolio_data, meta = generate_portfolio_data(
                 user_name=user_name,
                 target_role=target_role,
                 source_text=source_text,
                 mock=demo_mode,
-                allow_fallback=not bool(source_text),
+                allow_fallback=False,
                 on_status=lambda msg: print(f"  {msg}", flush=True),
             )
+
+            status = meta.get("content_status", "")
+            if status == CONTENT_STATUS_SAMPLE:
+                print("WARNING: Generated portfolio contains SAMPLE / DEMO placeholder data.", flush=True)
+            elif status == CONTENT_STATUS_DRAFT:
+                print("NOTICE: Generated portfolio is an unverified AI draft template.", flush=True)
+            for warning in meta.get("warnings", []):
+                print(f"  [!] {warning}", flush=True)
 
             output_path = os.path.join(BASE_DIR, "portfolio.html")
             write_portfolio_file(portfolio_data, output_path, theme=theme, embed_css=True)
             print(
-                f"Built portfolio.html (mode={meta['mode']}, fallback={meta['is_fallback']}, "
-                f"model={meta['model']})",
+                f"Built portfolio.html (mode={meta['mode']}, status={status}, model={meta['model']})",
                 flush=True,
             )
 
@@ -229,11 +262,20 @@ class PortfolioRequestHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", "/portfolio.html")
             self._send_security_headers()
             self.end_headers()
+        except PortfolioAIError as exc:
+            status_code = _http_status_for_ai_error(exc)
+            print(f"AI Error [{exc.category}]: {exc.user_message}", flush=True)
+            self._send_error_page(
+                status_code,
+                "Portfolio Generation Failed",
+                f"{exc.user_message} You can go back to retry or explicitly enable Demo / Sample Mode.",
+            )
         except ValueError as exc:
             self._send_error_page(400, "Invalid Input", str(exc))
         except Exception as exc:
-            print(f"Server Error: {exc}", flush=True)
-            self._send_error_page(500, "Generation Failed", str(exc))
+            safe_err = redact_secrets(str(exc), api_key=api_key)
+            print(f"Server Error: {safe_err}", flush=True)
+            self._send_error_page(500, "Generation Failed", "An unexpected server error occurred.")
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         print(f"[{self.log_date_time_string()}] {format % args}", flush=True)
