@@ -1,2 +1,19 @@
+[project]
+name = "ai-portfolio-generator"
+version = "1.0.0"
+description = "AI Portfolio Generator powered by Google Gemini"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "python-multipart>=0.0.12",
+    "python-dotenv>=1.0.1",
+    "google-genai>=1.0.0",
+    "pypdf>=4.0.0",
+    "python-docx>=1.1.0",
+]
+
+[project.optional-dependencies]
+streamlit = ["streamlit>=1.30.0"]
+
 [tool.vercel]
 entrypoint = "api.index:app"
