@@ -73,7 +73,13 @@ python -m unittest test_suite.py -v
 
 ## Deployment
 
-### Option A: Streamlit Community Cloud (Recommended)
+### Option A: Vercel (Serverless FastAPI — Configured)
+The repo includes `api/index.py`, `pyproject.toml`, and `vercel.json` so Vercel deploys automatically on push to `main`:
+1. Import or connect `Ayush-sharma7/Portfolio-Generator-Project` on Vercel.
+2. Add `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`) under **Project Settings → Environment Variables**.
+3. Deploy — `api/index.py` runs statelessly on Vercel Functions using `portfolio_core.py`, `index.html`, `template.html`, and `style.css` (with a 4 MB upload limit to stay under Vercel's 4.5 MB body cap).
+
+### Option B: Streamlit Community Cloud
 1. Push this repository to GitHub.
 2. Go to [share.streamlit.io](https://share.streamlit.io) and create a new app pointing to `app.py`.
 3. Add `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`) under **App Settings → Secrets**.
