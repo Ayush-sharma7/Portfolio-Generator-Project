@@ -215,85 +215,170 @@ class TestServerSecurityAndParsing(unittest.TestCase):
         self.assertIn(b"Experienced Python developer", file_bytes)
 
     def test_http_server_blocks_sensitive_files_and_supports_demo_mode(self) -> None:
-        portfolio_path = os.path.join(PROJECT_DIR, "portfolio.html")
-        original_portfolio = None
-        if os.path.exists(portfolio_path):
-            with open(portfolio_path, "rb") as f:
-                original_portfolio = f.read()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            httpd = server.ReusableThreadingTCPServer(
+                ("127.0.0.1", 0),
+                server.PortfolioRequestHandler,
+                output_dir=tmpdir,
+                persist_latest=False,
+            )
+            port = httpd.server_address[1]
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
 
-        httpd = server.ReusableThreadingTCPServer(("127.0.0.1", 0), server.PortfolioRequestHandler)
-        port = httpd.server_address[1]
-        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-        thread.start()
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                # Sensitive files must be blocked
+                for blocked_path in ("/.env", "/server.py", "/main.py", "/resume.txt", "/../.env", "/%2eenv"):
+                    conn.request("GET", blocked_path)
+                    resp = conn.getresponse()
+                    resp.read()
+                    self.assertEqual(resp.status, 404, msg=f"{blocked_path} should return 404")
 
-        try:
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-            # Sensitive files must be blocked
-            for blocked_path in ("/.env", "/server.py", "/main.py", "/resume.txt", "/../.env"):
-                conn.request("GET", blocked_path)
+                # Health check and HEAD must succeed
+                conn.request("GET", "/healthz")
+                resp = conn.getresponse()
+                self.assertEqual(resp.status, 200)
+                self.assertIn(b'"status": "ok"', resp.read())
+
+                conn.request("HEAD", "/")
                 resp = conn.getresponse()
                 resp.read()
-                self.assertEqual(resp.status, 404, msg=f"{blocked_path} should return 404")
+                self.assertEqual(resp.status, 200)
 
-            # Index page must succeed with security headers
-            conn.request("GET", "/")
-            resp = conn.getresponse()
-            body = resp.read().decode("utf-8")
-            self.assertEqual(resp.status, 200)
-            self.assertIn("Portfolio Creator", body)
-            self.assertEqual(resp.getheader("X-Content-Type-Options"), "nosniff")
+                # Index page must succeed with security headers including CSP
+                conn.request("GET", "/")
+                resp = conn.getresponse()
+                body = resp.read().decode("utf-8")
+                self.assertEqual(resp.status, 200)
+                self.assertIn("Portfolio Creator", body)
+                self.assertEqual(resp.getheader("X-Content-Type-Options"), "nosniff")
+                self.assertIsNotNone(resp.getheader("Content-Security-Policy"))
 
-            # Wrong Content-Type must return 400
-            conn.request("POST", "/generate", body=b"username=test", headers={"Content-Type": "text/plain"})
-            resp = conn.getresponse()
-            resp.read()
-            self.assertEqual(resp.status, 400)
+                # Cross-origin POST must be rejected with 403
+                conn.request(
+                    "POST",
+                    "/generate",
+                    body=b"x",
+                    headers={
+                        "Content-Type": "multipart/form-data; boundary=abc",
+                        "Origin": "https://evil.example",
+                    },
+                )
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 403)
 
-            # Demo mode POST must redirect 303 to /portfolio.html
-            boundary = "----ServerDemoBoundary"
-            payload = (
-                f"--{boundary}\r\n"
-                'Content-Disposition: form-data; name="username"\r\n\r\n'
-                "Demo User\r\n"
-                f"--{boundary}\r\n"
-                'Content-Disposition: form-data; name="role"\r\n\r\n'
-                "Cloud Engineer\r\n"
-                f"--{boundary}\r\n"
-                'Content-Disposition: form-data; name="theme"\r\n\r\n'
-                "light\r\n"
-                f"--{boundary}\r\n"
-                'Content-Disposition: form-data; name="demo_mode"\r\n\r\n'
-                "true\r\n"
-                f"--{boundary}--\r\n"
-            ).encode("utf-8")
-            conn.request(
-                "POST",
-                "/generate",
-                body=payload,
-                headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+                # Wrong Content-Type must return 400
+                conn.request("POST", "/generate", body=b"username=test", headers={"Content-Type": "text/plain"})
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 400)
+
+                # Demo mode POST must redirect 303 to an isolated /portfolios/<id>.html
+                boundary = "----ServerDemoBoundary"
+                payload = (
+                    f"--{boundary}\r\n"
+                    'Content-Disposition: form-data; name="username"\r\n\r\n'
+                    "Demo User\r\n"
+                    f"--{boundary}\r\n"
+                    'Content-Disposition: form-data; name="role"\r\n\r\n'
+                    "Cloud Engineer\r\n"
+                    f"--{boundary}\r\n"
+                    'Content-Disposition: form-data; name="theme"\r\n\r\n'
+                    "light\r\n"
+                    f"--{boundary}\r\n"
+                    'Content-Disposition: form-data; name="demo_mode"\r\n\r\n'
+                    "true\r\n"
+                    f"--{boundary}--\r\n"
+                ).encode("utf-8")
+                conn.request(
+                    "POST",
+                    "/generate",
+                    body=payload,
+                    headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+                )
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 303)
+                location = resp.getheader("Location")
+                self.assertRegex(location or "", r"^/portfolios/[a-f0-9]{32}\.html$")
+
+                conn.request("GET", location)
+                resp = conn.getresponse()
+                rendered = resp.read().decode("utf-8")
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.getheader("Cache-Control"), "no-store")
+                self.assertIn("Demo User", rendered)
+                self.assertIn("Cloud Engineer", rendered)
+                conn.close()
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+                thread.join(timeout=5)
+
+    def test_http_server_concurrent_requests_stay_isolated(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            httpd = server.ReusableThreadingTCPServer(
+                ("127.0.0.1", 0),
+                server.PortfolioRequestHandler,
+                output_dir=tmpdir,
+                persist_latest=False,
+                rate_limit_max=20,
             )
-            resp = conn.getresponse()
-            resp.read()
-            self.assertEqual(resp.status, 303)
-            self.assertEqual(resp.getheader("Location"), "/portfolio.html")
+            port = httpd.server_address[1]
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            results: list[tuple[str, str, str]] = []
+            lock = threading.Lock()
+            boundary = "----ConcurrentBoundary"
 
-            conn.request("GET", "/portfolio.html")
-            resp = conn.getresponse()
-            rendered = resp.read().decode("utf-8")
-            self.assertEqual(resp.status, 200)
-            self.assertEqual(resp.getheader("Cache-Control"), "no-store")
-            self.assertIn("Demo User", rendered)
-            self.assertIn("Cloud Engineer", rendered)
-            conn.close()
-        finally:
-            httpd.shutdown()
-            httpd.server_close()
-            thread.join(timeout=5)
-            if original_portfolio is not None:
-                with open(portfolio_path, "wb") as f:
-                    f.write(original_portfolio)
-            elif os.path.exists(portfolio_path):
-                os.remove(portfolio_path)
+            def worker(user_name: str) -> None:
+                payload = (
+                    f"--{boundary}\r\n"
+                    'Content-Disposition: form-data; name="username"\r\n\r\n'
+                    f"{user_name}\r\n"
+                    f"--{boundary}\r\n"
+                    'Content-Disposition: form-data; name="role"\r\n\r\n'
+                    "Engineer\r\n"
+                    f"--{boundary}\r\n"
+                    'Content-Disposition: form-data; name="demo_mode"\r\n\r\n'
+                    "true\r\n"
+                    f"--{boundary}--\r\n"
+                ).encode("utf-8")
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request(
+                    "POST",
+                    "/generate",
+                    body=payload,
+                    headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+                )
+                resp = conn.getresponse()
+                resp.read()
+                loc = resp.getheader("Location") or ""
+                conn.request("GET", loc)
+                page_resp = conn.getresponse()
+                page_body = page_resp.read().decode("utf-8")
+                conn.close()
+                with lock:
+                    results.append((user_name, loc, page_body))
+
+            try:
+                workers = [threading.Thread(target=worker, args=(f"ConcurrentUser{i}",)) for i in range(4)]
+                for w in workers:
+                    w.start()
+                for w in workers:
+                    w.join(timeout=10)
+
+                self.assertEqual(len(results), 4)
+                unique_locations = {loc for _, loc, _ in results}
+                self.assertEqual(len(unique_locations), 4)
+                for user_name, _, page_body in results:
+                    self.assertIn(f"<h1>{user_name}</h1>", page_body)
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+                thread.join(timeout=5)
 
 
 class TestAIReliabilityAndFactuality(unittest.TestCase):
@@ -487,6 +572,66 @@ class TestAIReliabilityAndFactuality(unittest.TestCase):
                     system_instruction="sys",
                 )
         self.assertEqual(fake_models.generate_content.call_count, 1)
+
+
+class TestDeploymentReadinessFixes(unittest.TestCase):
+    def test_contact_links_mailto_case_insensitive_and_www(self) -> None:
+        mailto_html = portfolio_core._format_contact_item("mailto:dev@example.org")
+        self.assertIn('href="mailto:dev@example.org"', mailto_html)
+        self.assertNotIn("mailto:mailto:", mailto_html)
+
+        upper_url = portfolio_core._format_contact_item("HTTPS://GITHUB.COM/USER")
+        self.assertNotIn(">HTTPS://", upper_url)
+        self.assertIn("(opens in new tab)", upper_url)
+
+        www_url = portfolio_core._format_contact_item("www.portfolio-site.dev")
+        self.assertIn('href="https://www.portfolio-site.dev"', www_url)
+
+    def test_initials_strip_titles_and_non_alnum(self) -> None:
+        self.assertEqual(portfolio_core._get_initials("Dr. Alex Rivera Jr."), "AR")
+        self.assertEqual(portfolio_core._get_initials("🚀 Dev"), "DE")
+
+    def test_extract_text_encodings_binary_and_size_limit(self) -> None:
+        utf16_bytes = "Alex UTF16 Resume".encode("utf-16")
+        self.assertEqual(portfolio_core.extract_text_from_bytes(utf16_bytes, "u16.txt"), "Alex UTF16 Resume")
+
+        cp1252_bytes = "Café Engineer".encode("cp1252")
+        self.assertEqual(portfolio_core.extract_text_from_bytes(cp1252_bytes, "latin.txt"), "Café Engineer")
+
+        with self.assertRaises(ValueError):
+            portfolio_core.extract_text_from_bytes(b"abc\x00def", "binary.txt")
+
+        oversized = b"a" * (portfolio_core.MAX_UPLOAD_BYTES + 1)
+        with self.assertRaises(ValueError):
+            portfolio_core.extract_text_from_bytes(oversized, "huge.txt")
+
+    def test_html_omits_empty_headline_includes_seo_and_no_inline_onclick(self) -> None:
+        rendered = portfolio_core.render_portfolio_html(
+            {"Name": "Solo Dev", "Headline": "", "Professional Summary": "Builds clean software."},
+            theme="light",
+        )
+        self.assertNotIn('<p class="headline"></p>', rendered)
+        self.assertIn('property="og:title"', rendered)
+        self.assertIn('name="description"', rendered)
+        self.assertIn('class="skip-link"', rendered)
+        self.assertNotIn("onclick=", rendered)
+
+    def test_cli_rejects_conflicting_input_and_creative_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dummy = os.path.join(tmpdir, "resume.txt")
+            with open(dummy, "w", encoding="utf-8") as f:
+                f.write("A valid sample resume with enough characters for validation.")
+            res = subprocess.run(
+                [sys.executable, MAIN_PY, "--input", dummy, "--creative"],
+                cwd=tmpdir,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("cannot be used together", res.stdout)
 
 
 if __name__ == "__main__":

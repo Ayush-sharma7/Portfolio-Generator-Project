@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 
 import streamlit as st
@@ -10,7 +9,6 @@ import streamlit.components.v1 as components
 
 from portfolio_core import (
     ALLOWED_UPLOAD_EXTENSIONS,
-    BASE_DIR,
     CONTENT_STATUS_DRAFT,
     CONTENT_STATUS_SAMPLE,
     MAX_UPLOAD_BYTES,
@@ -43,7 +41,7 @@ st.caption(
 api_key, _ = get_gemini_config()
 if not api_key:
     st.info(
-        "No valid `GEMINI_API_KEY` detected in `.env` (blank or placeholder value). "
+        "No valid `GEMINI_API_KEY` detected in your environment or `.env`. "
         "You can still try the app using **Demo / Sample Mode** below."
     )
 
@@ -69,7 +67,7 @@ with st.form("portfolio_form"):
     )
 
     use_demo_mode = st.checkbox(
-        "Use Demo / Sample Mode (creates clearly labeled placeholder data, no API key required)",
+        "Use Demo / Sample Mode (creates clearly labeled placeholder data; ignores uploaded resume)",
         value=not bool(api_key),
     )
 
@@ -98,7 +96,7 @@ if submitted:
 
     if not validation_error and not use_demo_mode and not api_key:
         validation_error = (
-            "Missing valid `GEMINI_API_KEY`. Add it to your `.env` file or enable Demo / Sample Mode."
+            "Missing valid `GEMINI_API_KEY`. Add it to your environment/secrets or enable Demo / Sample Mode."
         )
 
     if validation_error:
@@ -114,19 +112,15 @@ if submitted:
                     mock=use_demo_mode,
                     allow_fallback=False,
                 )
-                html_output = render_portfolio_html(data, theme=theme_key, embed_css=True)
-                output_path = os.path.join(BASE_DIR, "portfolio.html")
-                with open(output_path, "w", encoding="utf-8") as f:
-                    f.write(html_output)
                 safe_file_slug = re.sub(r"[^a-z0-9]+", "-", data["Name"].lower()).strip("-") or "portfolio"
                 st.session_state["last_portfolio"] = {
-                    "html": html_output,
                     "data": data,
                     "name": data["Name"],
                     "filename": f"{safe_file_slug}-portfolio.html",
-                    "output_path": output_path,
+                    "theme": theme_key,
                     "meta": meta,
                 }
+                st.session_state["live_theme_selector"] = theme_key
                 st.session_state["confirm_draft_download"] = False
             except PortfolioAIError as exc:
                 st.error(f"AI Error ({exc.category}): {exc.user_message}")
@@ -152,6 +146,16 @@ if "last_portfolio" in st.session_state:
         )
     else:
         st.success(f"Resume-grounded portfolio generated for **{result['name']}** via `{meta['model']}`.")
+
+    # Instant theme switching without calling Gemini again (isolated per user session)
+    live_theme = st.selectbox(
+        "Switch Preview Theme (no extra AI call)",
+        options=list(SUPPORTED_THEMES.keys()),
+        index=list(SUPPORTED_THEMES.keys()).index(result.get("theme", "midnight")),
+        format_func=lambda key: SUPPORTED_THEMES[key],
+        key="live_theme_selector",
+    )
+    rendered_html = render_portfolio_html(data, theme=live_theme, embed_css=True)
 
     warnings = meta.get("warnings", [])
     if warnings:
@@ -180,21 +184,17 @@ if "last_portfolio" in st.session_state:
         )
         download_allowed = confirmed
 
-    dl_col, path_col = st.columns([1, 2])
-    with dl_col:
-        st.download_button(
-            label="Download Standalone HTML",
-            data=result["html"].encode("utf-8"),
-            file_name=result["filename"],
-            mime="text/html",
-            use_container_width=True,
-            disabled=not download_allowed,
-        )
-    with path_col:
-        st.caption(f"Also saved locally to `{result['output_path']}`")
+    st.download_button(
+        label="Download Standalone HTML",
+        data=rendered_html.encode("utf-8"),
+        file_name=result["filename"],
+        mime="text/html",
+        use_container_width=True,
+        disabled=not download_allowed,
+    )
 
     preview_tab, code_tab = st.tabs(["Live Preview", "HTML Source"])
     with preview_tab:
-        components.html(result["html"], height=700, scrolling=True)
+        components.html(rendered_html, height=700, scrolling=True)
     with code_tab:
-        st.code(result["html"], language="html")
+        st.code(rendered_html, language="html")

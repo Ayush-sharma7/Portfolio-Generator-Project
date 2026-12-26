@@ -109,7 +109,7 @@
             align-items: center;
             gap: 10px;
             margin: 6px 0 16px;
-            color: #64748b;
+            color: #94a3b8;
             font-size: 11px;
             text-transform: uppercase;
             letter-spacing: 0.08em;
@@ -193,10 +193,10 @@
 
         <form id="portfolio-form" action="/generate" method="POST" enctype="multipart/form-data">
             <label for="username">Full Name</label>
-            <input type="text" id="username" name="username" placeholder="e.g., Alex Rivera" required>
+            <input type="text" id="username" name="username" placeholder="e.g., Alex Rivera (optional if uploading a resume)">
 
             <label for="role">Target Job Role</label>
-            <input type="text" id="role" name="role" placeholder="e.g., Python Developer" required>
+            <input type="text" id="role" name="role" placeholder="e.g., Python Developer (optional)">
 
             <label for="theme">Portfolio Theme</label>
             <select id="theme" name="theme">
@@ -213,7 +213,7 @@
 
             <label class="checkbox-row" for="demo_mode">
                 <input type="checkbox" id="demo_mode" name="demo_mode" value="true">
-                <span>Use Demo / Offline Mode (no API key required)</span>
+                <span>Use Demo / Sample Mode (placeholder data; ignores uploaded resume)</span>
             </label>
 
             <button type="submit" id="submit-btn">Create Portfolio Layout</button>
@@ -224,20 +224,43 @@
     <script>
         (function () {
             const form = document.getElementById("portfolio-form");
+            const nameInput = document.getElementById("username");
             const fileInput = document.getElementById("resume_file");
+            const demoCheckbox = document.getElementById("demo_mode");
             const submitBtn = document.getElementById("submit-btn");
             const errorMsg = document.getElementById("error-msg");
+            const defaultLabel = submitBtn.textContent;
             const maxBytes = 5 * 1024 * 1024;
+
+            function resetButton() {
+                submitBtn.disabled = false;
+                submitBtn.textContent = defaultLabel;
+            }
+
+            window.addEventListener("pageshow", resetButton);
 
             form.addEventListener("submit", function (event) {
                 errorMsg.style.display = "none";
                 const file = fileInput.files && fileInput.files[0];
-                if (file && file.size > maxBytes) {
+                const hasName = nameInput.value.trim().length > 0;
+                const isDemo = demoCheckbox.checked;
+
+                if (!hasName && !(file && !isDemo)) {
+                    event.preventDefault();
+                    errorMsg.textContent = isDemo
+                        ? "Please enter a name for Demo / Sample Mode."
+                        : "Please enter your full name or upload a resume file.";
+                    errorMsg.style.display = "block";
+                    return;
+                }
+
+                if (file && !isDemo && file.size > maxBytes) {
                     event.preventDefault();
                     errorMsg.textContent = "Selected file exceeds the 5 MB limit.";
                     errorMsg.style.display = "block";
                     return;
                 }
+
                 submitBtn.disabled = true;
                 submitBtn.textContent = "Generating Portfolio...";
             });

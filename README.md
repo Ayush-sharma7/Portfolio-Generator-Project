@@ -71,6 +71,23 @@ The test suite runs in isolated temporary directories and **never** modifies you
 python -m unittest test_suite.py -v
 ```
 
+## Deployment
+
+### Option A: Streamlit Community Cloud (Recommended)
+1. Push this repository to GitHub.
+2. Go to [share.streamlit.io](https://share.streamlit.io) and create a new app pointing to `app.py`.
+3. Add `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`) under **App Settings → Secrets**.
+4. Deploy — `.streamlit/config.toml` already sets headless mode, XSRF protection, dark theme, and the 5 MB upload cap.
+
+### Option B: Docker (Render, Railway, Fly.io, Cloud Run, VPS)
+```bash
+docker build -t ai-portfolio-generator .
+docker run -p 8501:8501 -e GEMINI_API_KEY="your_key" ai-portfolio-generator
+```
+The container runs as a non-root user, exposes `PORT` (default `8501`), and includes a `/_stcore/health` healthcheck.
+
+> **Security Note:** Each Streamlit session and each `server.py` `POST /generate` request (`/portfolios/<id>.html`) is isolated so concurrent users never overwrite each other's portfolios. Keep `server.py` for local/trusted environments behind a reverse proxy if exposed publicly.
+
 ## Project Structure
 
 - `portfolio_core.py` — Shared configuration, resume parsing, Gemini retry/fallback logic, schema normalization, and XSS-safe HTML rendering

@@ -15,6 +15,7 @@ import os
 import re
 import sys
 import time
+import zipfile
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -35,6 +36,7 @@ SUPPORTED_THEMES: Dict[str, str] = {
 }
 ALLOWED_UPLOAD_EXTENSIONS = {".txt", ".pdf", ".docx", ".doc", ".csv", ".md"}
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB
+MAX_DOCX_UNCOMPRESSED_BYTES = 25 * 1024 * 1024  # 25 MB zip-bomb guard
 MAX_NAME_CHARS = 200
 MAX_ROLE_CHARS = 200
 MAX_RESUME_CHARS = 30_000
@@ -205,24 +207,49 @@ def _slugify(value: str, separator: str = "") -> str:
     return slug or "portfolio-user"
 
 
+_NAME_TITLES = {"dr", "mr", "mrs", "ms", "mx", "prof", "jr", "sr", "ii", "iii", "iv", "phd", "md"}
+
+
 def _get_initials(name: str) -> str:
-    parts = [p for p in re.split(r"\s+", name.strip()) if p]
+    raw_parts = [re.sub(r"[^A-Za-z0-9]", "", p) for p in re.split(r"\s+", name.strip())]
+    parts = [p for p in raw_parts if p and p.lower() not in _NAME_TITLES]
     if not parts:
-        return "P"
+        fallback_parts = [p for p in raw_parts if p]
+        if not fallback_parts:
+            return "P"
+        return fallback_parts[0][:2].upper()
     if len(parts) == 1:
         return parts[0][:2].upper()
     return (parts[0][0] + parts[-1][0]).upper()
+
+
+def _decode_text_bytes(file_bytes: bytes) -> str:
+    """Decode text bytes cleanly (BOM-aware UTF-16/UTF-8, with CP1252 fallback)."""
+    if file_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return file_bytes.decode("utf-16", errors="replace").strip()
+    if file_bytes.startswith(b"\xef\xbb\xbf"):
+        return file_bytes.decode("utf-8-sig", errors="replace").strip()
+    # Reject likely binary payloads masquerading as text
+    if b"\x00" in file_bytes:
+        raise ValueError("Uploaded text file appears to contain binary data (null bytes detected).")
+    try:
+        return file_bytes.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return file_bytes.decode("cp1252", errors="replace").strip()
 
 
 def extract_text_from_bytes(file_bytes: bytes, filename: str) -> str:
     """Extract readable plain text from uploaded resume bytes.
 
     Raises:
-        ValueError: If the file extension is unsupported or a required parser
-            library is not installed.
+        ValueError: If the file is too large, binary/corrupted, uses an
+            unsupported extension, or requires an uninstalled parser library.
     """
     if not file_bytes:
         return ""
+
+    if len(file_bytes) > MAX_UPLOAD_BYTES:
+        raise ValueError(f"Uploaded file exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB size limit.")
 
     _, ext = os.path.splitext((filename or "").lower())
     if ext and ext not in ALLOWED_UPLOAD_EXTENSIONS:
@@ -230,7 +257,7 @@ def extract_text_from_bytes(file_bytes: bytes, filename: str) -> str:
         raise ValueError(f"Unsupported file type '{ext}'. Allowed types: {allowed}")
 
     if ext in {".txt", ".md", ""}:
-        return file_bytes.decode("utf-8", errors="replace").strip()
+        return _decode_text_bytes(file_bytes)
 
     if ext == ".pdf":
         if PdfReader is None:
@@ -249,6 +276,14 @@ def extract_text_from_bytes(file_bytes: bytes, filename: str) -> str:
             raise ValueError(
                 "DOCX support requires the 'python-docx' package. Install it with: pip install python-docx"
             )
+        try:
+            with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+                total_uncompressed = sum(info.file_size for info in zf.infolist())
+                if total_uncompressed > MAX_DOCX_UNCOMPRESSED_BYTES:
+                    raise ValueError("DOCX archive uncompressed content exceeds safety limit (25 MB).")
+        except zipfile.BadZipFile as exc:
+            raise ValueError("Uploaded DOCX file is corrupted or not a valid Word document.") from exc
+
         doc = Document(io.BytesIO(file_bytes))
         paragraphs = [p.text.strip() for p in doc.paragraphs if p.text and p.text.strip()]
         table_lines: List[str] = []
@@ -265,12 +300,12 @@ def extract_text_from_bytes(file_bytes: bytes, filename: str) -> str:
         )
 
     if ext == ".csv":
-        decoded = file_bytes.decode("utf-8", errors="replace")
+        decoded = _decode_text_bytes(file_bytes)
         reader = csv.reader(io.StringIO(decoded))
         rows = [" | ".join(cell.strip() for cell in row if cell.strip()) for row in reader]
         return "\n".join(r for r in rows if r).strip()
 
-    return file_bytes.decode("utf-8", errors="replace").strip()
+    return _decode_text_bytes(file_bytes)
 
 
 def _strip_code_fences(raw_text: str) -> str:
@@ -988,18 +1023,22 @@ def _format_contact_item(raw_item: str) -> str:
     item = raw_item.strip()
     escaped = html.escape(item)
 
-    # Simple email check
-    if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", item):
-        return f'<a class="contact-pill" href="mailto:{escaped}">{escaped}</a>'
+    # Handle explicit mailto: prefix without doubling it
+    email_candidate = item[7:].strip() if item.lower().startswith("mailto:") else item
+    if re.fullmatch(r"[^@:\s]+@[^@\s]+\.[^@\s]+", email_candidate):
+        safe_email = html.escape(email_candidate, quote=True)
+        return f'<a class="contact-pill" href="mailto:{safe_email}">{safe_email}</a>'
 
-    # Safe URL check (only http/https)
-    parsed = urlparse(item)
-    if parsed.scheme in {"http", "https"} and parsed.netloc:
-        safe_href = html.escape(item, quote=True)
-        display = item.replace("https://", "").replace("http://", "").rstrip("/")
+    # Normalize bare www. URLs to https://
+    url_candidate = f"https://{item}" if re.match(r"^www\.", item, flags=re.IGNORECASE) else item
+    parsed = urlparse(url_candidate)
+    if parsed.scheme.lower() in {"http", "https"} and parsed.netloc:
+        safe_href = html.escape(url_candidate, quote=True)
+        display = re.sub(r"^https?://", "", url_candidate, flags=re.IGNORECASE).rstrip("/")
         return (
             f'<a class="contact-pill" href="{safe_href}" target="_blank" '
-            f'rel="noopener noreferrer">{html.escape(display)}</a>'
+            f'rel="noopener noreferrer">{html.escape(display)}'
+            f'<span class="sr-only"> (opens in new tab)</span></a>'
         )
 
     return f'<span class="contact-pill contact-pill--static">{escaped}</span>'
@@ -1103,9 +1142,13 @@ def render_portfolio_html(
     initials = _get_initials(name)
     year = str(time.localtime().tm_year)
     notice_banner = _build_notice_banner(normalized)
+    headline_html = f'<p class="headline">{html.escape(headline)}</p>' if headline else ""
+    summary_text = normalized["Professional Summary"]
+    meta_description_raw = summary_text or headline or f"Portfolio for {name}"
+    meta_description = html.escape(meta_description_raw[:160].strip(), quote=True)
 
     sections = [
-        _build_section_html("Professional Summary", normalized["Professional Summary"], kind="text"),
+        _build_section_html("Professional Summary", summary_text, kind="text"),
         _build_section_html("Technical Skills", normalized["Skills"], kind="tags"),
         _build_section_html("Work Experience", normalized["Experience"], kind="list"),
         _build_section_html("Featured Projects", normalized["Projects"], kind="list"),
@@ -1130,6 +1173,8 @@ def render_portfolio_html(
         "{{name}}": html.escape(name),
         "{{initials}}": html.escape(initials),
         "{{headline}}": html.escape(headline),
+        "{{headline_html}}": headline_html,
+        "{{meta_description}}": meta_description,
         "{{notice_banner}}": notice_banner,
         "{{sections}}": sections_html,
         "{{year}}": year,

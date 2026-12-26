@@ -3,22 +3,29 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="{{meta_description}}">
+    <meta property="og:title" content="{{name}} — Portfolio">
+    <meta property="og:description" content="{{meta_description}}">
+    <meta property="og:type" content="website">
+    <meta name="twitter:card" content="summary">
     <title>{{name}} — Portfolio</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
+    <a class="skip-link" href="#main-content">Skip to content</a>
+
     <header class="portfolio-header">
         <div class="header-inner">
             <div class="avatar-badge" aria-hidden="true">{{initials}}</div>
             <h1>{{name}}</h1>
-            <p class="headline">{{headline}}</p>
+            {{headline_html}}
             <div class="header-actions no-print">
-                <button type="button" class="action-btn" onclick="window.print()">Print / Save PDF</button>
+                <button type="button" class="action-btn" id="print-btn">Print / Save PDF</button>
             </div>
         </div>
     </header>
 
-    <main class="portfolio-container">
+    <main class="portfolio-container" id="main-content">
         {{notice_banner}}
         {{sections}}
     </main>
@@ -26,5 +33,16 @@
     <footer class="portfolio-footer">
         <p>&copy; {{year}} {{name}} &middot; Built with AI Portfolio Generator</p>
     </footer>
+
+    <script>
+        (function () {
+            var btn = document.getElementById("print-btn");
+            if (btn) {
+                btn.addEventListener("click", function () {
+                    window.print();
+                });
+            }
+        })();
+    </script>
 </body>
 </html>

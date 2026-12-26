@@ -114,7 +114,17 @@ def main() -> None:
     args = parser.parse_args()
     embed_css = not args.no_embed_css
 
+    if args.input and args.creative:
+        print(
+            "Configuration Error: --input and --creative cannot be used together. "
+            "Use --input for resume-grounded parsing or --creative for an editable draft.",
+            flush=True,
+        )
+        sys.exit(1)
+
     if args.mock:
+        if args.input:
+            print("Note: --mock ignores --input and generates sample/placeholder data.", flush=True)
         print("Mock mode activated. Generating clearly labeled sample/placeholder portfolio...", flush=True)
         mock_data, meta = generate_portfolio_data(
             user_name=args.name or "Sample User",

@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example.txt
+.git
+.gitignore
+.vscode
+__pycache__
+*.py[cod]
+.venv
+venv
+portfolio.html
+portfolio_minimal.html
+test_output*.html
+resume.txt
+test_suite.py
+README.md
+*.log

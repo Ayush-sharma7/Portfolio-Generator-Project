@@ -1,5 +1,6 @@
 :root,
 html[data-theme="midnight"] {
+    color-scheme: dark;
     --bg: #0b1120;
     --bg-gradient: radial-gradient(circle at top center, #1e293b 0%, #0b1120 65%);
     --card: #131c31;
@@ -9,12 +10,14 @@ html[data-theme="midnight"] {
     --accent: #38bdf8;
     --accent-soft: rgba(56, 189, 248, 0.14);
     --accent-text: #7dd3fc;
+    --accent-hover-bg: #38bdf8;
     --accent-hover-text: #0b1120;
     --avatar-bg: linear-gradient(135deg, #0ea5e9 0%, #6366f1 100%);
     --shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
 }
 
 html[data-theme="light"] {
+    color-scheme: light;
     --bg: #f8fafc;
     --bg-gradient: linear-gradient(180deg, #e2e8f0 0%, #f8fafc 75%);
     --card: #ffffff;
@@ -24,12 +27,14 @@ html[data-theme="light"] {
     --accent: #0284c7;
     --accent-soft: rgba(2, 132, 199, 0.1);
     --accent-text: #0369a1;
+    --accent-hover-bg: #0369a1;
     --accent-hover-text: #ffffff;
     --avatar-bg: linear-gradient(135deg, #0284c7 0%, #4f46e5 100%);
     --shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
 }
 
 html[data-theme="emerald"] {
+    color-scheme: dark;
     --bg: #071312;
     --bg-gradient: radial-gradient(circle at top center, #10322e 0%, #071312 65%);
     --card: #0e201e;
@@ -39,6 +44,7 @@ html[data-theme="emerald"] {
     --accent: #2dd4bf;
     --accent-soft: rgba(45, 212, 191, 0.14);
     --accent-text: #5eead4;
+    --accent-hover-bg: #2dd4bf;
     --accent-hover-text: #071312;
     --avatar-bg: linear-gradient(135deg, #14b8a6 0%, #0ea5e9 100%);
     --shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
@@ -60,6 +66,35 @@ body {
     min-height: 100vh;
     display: flex;
     flex-direction: column;
+}
+
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+.skip-link {
+    position: absolute;
+    left: -9999px;
+    top: 0;
+    z-index: 100;
+    padding: 0.65rem 1.1rem;
+    background: var(--accent-hover-bg);
+    color: var(--accent-hover-text);
+    font-weight: 600;
+    text-decoration: none;
+    border-radius: 0 0 8px 0;
+}
+
+.skip-link:focus {
+    left: 0;
 }
 
 .portfolio-header {
@@ -123,7 +158,7 @@ body {
 }
 
 .action-btn:hover {
-    background: var(--accent);
+    background: var(--accent-hover-bg);
     color: var(--accent-hover-text);
     transform: translateY(-1px);
 }
@@ -230,7 +265,7 @@ body {
 }
 
 a.contact-pill:hover {
-    background: var(--accent);
+    background: var(--accent-hover-bg);
     color: var(--accent-hover-text);
     transform: translateY(-1px);
 }
@@ -336,6 +371,11 @@ html[data-theme="light"] .draft-banner--draft {
         padding: 1rem 1.1rem;
         margin-bottom: 0.9rem;
         box-shadow: none;
+    }
+
+    .section-card h2 {
+        break-after: avoid;
+        page-break-after: avoid;
     }
 
     .portfolio-footer {

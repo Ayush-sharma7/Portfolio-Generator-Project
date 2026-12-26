@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import collections
 import html
 import http.server
+import json
 import os
+import re
 import socketserver
+import threading
+import time
+import uuid
 from email import policy
 from email.parser import BytesParser
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 from urllib.parse import urlparse
 
 from portfolio_core import (
@@ -32,7 +38,7 @@ from portfolio_core import (
     get_gemini_config,
     load_project_env,
     redact_secrets,
-    write_portfolio_file,
+    render_portfolio_html,
 )
 
 # Explicit allowlist prevents exposing .env, .py files, .git, or other sensitive files
@@ -42,6 +48,12 @@ PUBLIC_FILES: Dict[str, Tuple[str, str]] = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/portfolio.html": ("portfolio.html", "text/html; charset=utf-8"),
 }
+
+MAX_STORED_PORTFOLIOS = 100
+RATE_LIMIT_MAX_REQUESTS = 20
+RATE_LIMIT_WINDOW_SECONDS = 60
+SOCKET_TIMEOUT_SECONDS = 15
+PORTFOLIO_ID_RE = re.compile(r"^/portfolios/([a-f0-9]{32})\.html$")
 
 
 def _http_status_for_ai_error(exc: PortfolioAIError) -> int:
@@ -87,27 +99,138 @@ def parse_multipart_form(content_type: str, raw_body: bytes) -> Tuple[Dict[str, 
     return fields, uploaded_file
 
 
+class PortfolioStore:
+    """Thread-safe bounded in-memory store isolating generated portfolios per request."""
+
+    def __init__(self, max_items: int = MAX_STORED_PORTFOLIOS) -> None:
+        self._lock = threading.Lock()
+        self._items: collections.OrderedDict[str, bytes] = collections.OrderedDict()
+        self._max_items = max_items
+        self._latest_id: Optional[str] = None
+
+    def put(self, html_bytes: bytes) -> str:
+        portfolio_id = uuid.uuid4().hex
+        with self._lock:
+            self._items[portfolio_id] = html_bytes
+            self._latest_id = portfolio_id
+            while len(self._items) > self._max_items:
+                self._items.popitem(last=False)
+        return portfolio_id
+
+    def get(self, portfolio_id: str) -> Optional[bytes]:
+        with self._lock:
+            data = self._items.get(portfolio_id)
+            if data is not None:
+                self._items.move_to_end(portfolio_id)
+            return data
+
+    def get_latest(self) -> Optional[bytes]:
+        with self._lock:
+            if self._latest_id is None:
+                return None
+            return self._items.get(self._latest_id)
+
+
+class SlidingWindowRateLimiter:
+    """Simple thread-safe per-IP sliding-window rate limiter for POST /generate."""
+
+    def __init__(
+        self,
+        max_requests: int = RATE_LIMIT_MAX_REQUESTS,
+        window_seconds: int = RATE_LIMIT_WINDOW_SECONDS,
+    ) -> None:
+        self._lock = threading.Lock()
+        self._hits: Dict[str, collections.deque[float]] = {}
+        self._max_requests = max_requests
+        self._window_seconds = window_seconds
+
+    def allow(self, client_ip: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - self._window_seconds
+        with self._lock:
+            bucket = self._hits.setdefault(client_ip, collections.deque())
+            while bucket and bucket[0] < cutoff:
+                bucket.popleft()
+            if len(bucket) >= self._max_requests:
+                return False
+            bucket.append(now)
+            return True
+
+
+def _write_file_atomic(path: str, data: bytes) -> None:
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{path}.{uuid.uuid4().hex}.tmp"
+    with open(tmp_path, "wb") as f:
+        f.write(data)
+    os.replace(tmp_path, path)
+
+
 class ReusableThreadingTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
+    def __init__(
+        self,
+        server_address,
+        RequestHandlerClass,
+        *,
+        output_dir: Optional[str] = None,
+        persist_latest: bool = True,
+        rate_limit_max: int = RATE_LIMIT_MAX_REQUESTS,
+    ) -> None:
+        self.portfolio_store = PortfolioStore()
+        self.rate_limiter = SlidingWindowRateLimiter(max_requests=rate_limit_max)
+        self.output_dir = output_dir or BASE_DIR
+        self.persist_latest = persist_latest
+        super().__init__(server_address, RequestHandlerClass)
+
 
 class PortfolioRequestHandler(http.server.BaseHTTPRequestHandler):
+    def setup(self) -> None:
+        super().setup()
+        self.connection.settimeout(SOCKET_TIMEOUT_SECONDS)
+
     def _send_security_headers(self) -> None:
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "SAMEORIGIN")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "script-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+            "form-action 'self'; frame-ancestors 'self'; base-uri 'none'",
+        )
 
-    def _send_html_response(self, status_code: int, body_html: str) -> None:
-        encoded = body_html.encode("utf-8")
+    def _send_bytes(
+        self,
+        status_code: int,
+        content_type: str,
+        payload: bytes,
+        *,
+        no_store: bool = False,
+        head_only: bool = False,
+    ) -> None:
         self.send_response(status_code)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(encoded)))
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(payload)))
+        if no_store:
+            self.send_header("Cache-Control", "no-store")
         self._send_security_headers()
         self.end_headers()
-        self.wfile.write(encoded)
+        if not head_only:
+            self.wfile.write(payload)
 
-    def _send_error_page(self, status_code: int, title: str, message: str) -> None:
+    def _send_html_response(self, status_code: int, body_html: str, *, head_only: bool = False) -> None:
+        self._send_bytes(
+            status_code,
+            "text/html; charset=utf-8",
+            body_html.encode("utf-8"),
+            head_only=head_only,
+        )
+
+    def _send_error_page(self, status_code: int, title: str, message: str, *, head_only: bool = False) -> None:
         safe_title = html.escape(title)
         safe_message = html.escape(redact_secrets(message))
         page = (
@@ -125,41 +248,100 @@ class PortfolioRequestHandler(http.server.BaseHTTPRequestHandler):
             "<a href='/'>&larr; Back to Portfolio Creator</a>"
             "</div></body></html>"
         )
-        self._send_html_response(status_code, page)
+        self._send_html_response(status_code, page, head_only=head_only)
 
-    def do_GET(self) -> None:
+    def _handle_read(self, *, head_only: bool) -> None:
         route = urlparse(self.path).path
+
+        if route == "/healthz":
+            payload = json.dumps({"status": "ok"}).encode("utf-8")
+            self._send_bytes(200, "application/json; charset=utf-8", payload, no_store=True, head_only=head_only)
+            return
+
+        match = PORTFOLIO_ID_RE.match(route)
+        if match:
+            portfolio_id = match.group(1)
+            stored = self.server.portfolio_store.get(portfolio_id)
+            if stored is None:
+                self._send_error_page(
+                    404,
+                    "Portfolio Not Found",
+                    "This generated portfolio has expired or does not exist. Create a new one from the home page.",
+                    head_only=head_only,
+                )
+                return
+            self._send_bytes(200, "text/html; charset=utf-8", stored, no_store=True, head_only=head_only)
+            return
+
         entry = PUBLIC_FILES.get(route)
         if not entry:
-            self._send_error_page(404, "404 Not Found", "The requested resource is not available.")
+            self._send_error_page(404, "404 Not Found", "The requested resource is not available.", head_only=head_only)
             return
 
         filename, mime_type = entry
-        file_path = os.path.join(BASE_DIR, filename)
+        if route == "/portfolio.html":
+            latest = self.server.portfolio_store.get_latest()
+            if latest is not None:
+                self._send_bytes(200, mime_type, latest, no_store=True, head_only=head_only)
+                return
+            file_path = os.path.join(self.server.output_dir, filename)
+        else:
+            file_path = os.path.join(BASE_DIR, filename)
+
         if not os.path.isfile(file_path):
             self._send_error_page(
                 404,
                 "File Not Ready",
                 f"'{filename}' has not been generated yet. Submit the form to create your portfolio.",
+                head_only=head_only,
             )
             return
 
         with open(file_path, "rb") as f:
             content = f.read()
 
-        self.send_response(200)
-        self.send_header("Content-Type", mime_type)
-        self.send_header("Content-Length", str(len(content)))
-        if route == "/portfolio.html":
-            self.send_header("Cache-Control", "no-store")
-        self._send_security_headers()
-        self.end_headers()
-        self.wfile.write(content)
+        self._send_bytes(
+            200,
+            mime_type,
+            content,
+            no_store=(route == "/portfolio.html"),
+            head_only=head_only,
+        )
+
+    def do_GET(self) -> None:
+        self._handle_read(head_only=False)
+
+    def do_HEAD(self) -> None:
+        self._handle_read(head_only=True)
+
+    def _is_same_origin(self) -> bool:
+        """Reject cross-site browser POSTs when Origin or Referer is present."""
+        host = (self.headers.get("Host") or "").strip().lower()
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            if origin.lower() == "null":
+                return False
+            origin_host = urlparse(origin).netloc.lower()
+            return bool(origin_host) and (not host or origin_host == host)
+        referer = (self.headers.get("Referer") or "").strip()
+        if referer:
+            referer_host = urlparse(referer).netloc.lower()
+            return bool(referer_host) and (not host or referer_host == host)
+        return True
 
     def do_POST(self) -> None:
         route = urlparse(self.path).path.rstrip("/")
         if route != "/generate":
             self._send_error_page(404, "404 Not Found", "Unsupported endpoint.")
+            return
+
+        if not self._is_same_origin():
+            self._send_error_page(403, "Forbidden", "Cross-origin form submissions are not allowed.")
+            return
+
+        client_ip = self.client_address[0] if self.client_address else "unknown"
+        if not self.server.rate_limiter.allow(client_ip):
+            self._send_error_page(429, "Too Many Requests", "Rate limit exceeded. Please wait a minute and retry.")
             return
 
         content_type = self.headers.get("Content-Type", "")
@@ -196,9 +378,6 @@ class PortfolioRequestHandler(http.server.BaseHTTPRequestHandler):
 
             source_text = ""
             if filename and file_bytes and not demo_mode:
-                if len(file_bytes) > MAX_UPLOAD_BYTES:
-                    self._send_error_page(413, "File Too Large", "Resume file must be 5 MB or smaller.")
-                    return
                 source_text = clean_text(extract_text_from_bytes(file_bytes, filename))
                 if len(source_text) < 40:
                     self._send_error_page(
@@ -251,15 +430,22 @@ class PortfolioRequestHandler(http.server.BaseHTTPRequestHandler):
             for warning in meta.get("warnings", []):
                 print(f"  [!] {warning}", flush=True)
 
-            output_path = os.path.join(BASE_DIR, "portfolio.html")
-            write_portfolio_file(portfolio_data, output_path, theme=theme, embed_css=True)
+            rendered_html = render_portfolio_html(portfolio_data, theme=theme, embed_css=True)
+            html_bytes = rendered_html.encode("utf-8")
+            portfolio_id = self.server.portfolio_store.put(html_bytes)
+
+            if self.server.persist_latest:
+                output_path = os.path.join(self.server.output_dir, "portfolio.html")
+                _write_file_atomic(output_path, html_bytes)
+
+            location = f"/portfolios/{portfolio_id}.html"
             print(
-                f"Built portfolio.html (mode={meta['mode']}, status={status}, model={meta['model']})",
+                f"Built {location} (mode={meta['mode']}, status={status}, model={meta['model']})",
                 flush=True,
             )
 
             self.send_response(303)
-            self.send_header("Location", "/portfolio.html")
+            self.send_header("Location", location)
             self._send_security_headers()
             self.end_headers()
         except PortfolioAIError as exc:
